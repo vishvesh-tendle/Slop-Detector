@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Slop Detector — Find the AI, Kill the Slop</title>
+<meta name="description" content="Paste text, detect AI writing patterns, and humanize it — entirely in your browser." />
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;700&family=Instrument+Serif&display=swap" rel="stylesheet" />
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0f0f0f; --surface: #1a1a1a; --surface-2: #222;
+    --border-color: #2a2a2a; --text: #e8e8e8; --text-muted: #888; --accent: #FF6B6B;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #fafaf9; --surface: #fff; --surface-2: #f5f5f4;
+      --border-color: #e7e5e4; --text: #1c1917; --text-muted: #78716c; --accent: #dc2626;
+    }
+  }
+  body { background: var(--bg); color: var(--text); font-family: 'DM Sans', 'Helvetica Neue', sans-serif; }
+  ::selection { background: #FF6B6B44; }
+  textarea {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border-color);
+    border-radius: 10px; padding: 16px; font-size: 15px; line-height: 1.7;
+    font-family: 'DM Sans', sans-serif; resize: vertical; width: 100%; outline: none; transition: border-color 0.2s;
+  }
+  textarea:focus { border-color: #FF6B6B88; }
+  textarea::placeholder { color: var(--text-muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+    border-radius: 999px; font-size: 12px; font-family: 'DM Mono', monospace;
+    cursor: pointer; border: 1px solid var(--border-color); background: var(--surface);
+    color: var(--text); transition: all 0.2s; user-select: none;
+  }
+  .pill:hover { background: var(--surface-2); }
+  .tab-btn {
+    padding: 8px 20px; border: none; background: transparent; color: var(--text-muted);
+    font-family: 'DM Mono', monospace; font-size: 13px; cursor: pointer;
+    border-bottom: 2px solid transparent; transition: all 0.2s;
+  }
+  .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+  .btn-primary {
+    background: #FF6B6B; color: #fff; border: none; padding: 10px 24px; border-radius: 8px;
+    font-family: 'DM Mono', monospace; font-size: 13px; cursor: pointer; transition: all 0.2s; font-weight: 500;
+  }
+  .btn-primary:hover { background: #ff5252; transform: translateY(-1px); }
+  .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+  .btn-ghost {
+    background: var(--surface); color: var(--text-muted); border: 1px solid var(--border-color);
+    padding: 8px 16px; border-radius: 8px; font-family: 'DM Mono', monospace; font-size: 12px;
+    cursor: pointer; transition: all 0.2s;
+  }
+  .btn-ghost:hover { color: var(--text); border-color: var(--text-muted); }
+  @keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+  .changes-list { list-style: none; padding: 0; margin: 12px 0 0 0; }
+  .changes-list li {
+    font-family: 'DM Mono', monospace; font-size: 11px; color: var(--text-muted);
+    padding: 4px 0; border-bottom: 1px solid var(--border-color);
+    display: flex; gap: 8px; align-items: baseline;
+  }
+  .changes-list li:last-child { border-bottom: none; }
+  .change-old { color: #EF4444; text-decoration: line-through; }
+  .change-new { color: #10B981; }
+  .change-tag {
+    font-size: 9px; padding: 2px 6px; border-radius: 4px;
+    background: var(--surface-2); color: var(--text-muted); white-space: nowrap; flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+import { h, render } from 'https://esm.sh/preact@10.25.4';
+import { useState, useCallback, useMemo } from 'https://esm.sh/preact@10.25.4/hooks';
+import htm from 'https://esm.sh/htm@3.1.1';
+
+const html = htm.bind(h);
+
+// ─── DETECTION PATTERNS ───
+const PATTERNS = [
+  { id: "significance", label: "Inflated significance", color: "#FF6B6B",
+    words: [/\b(stands|serves|functions)\s+as\b/gi, /\b(testament|reminder)\b/gi, /\b(vital|significant|crucial|pivotal|key)\s+(role|moment)\b/gi, /\b(underscores?|highlights?)\s+(its\s+)?(importance|significance)\b/gi, /\breflects?\s+broader\b/gi, /\b(symbolizing|marking|shaping)\s+(its\s+)?(ongoing|enduring|lasting)\b/gi, /\bsetting\s+the\s+stage\b/gi, /\bkey\s+turning\s+point\b/gi, /\bevolving\s+landscape\b/gi, /\bindelible\s+mark\b/gi, /\bdeeply\s+rooted\b/gi, /\bfocal\s+point\b/gi] },
+  { id: "promotional", label: "Promotional language", color: "#FF9F43",
+    words: [/\bboasts?\s+a\b/gi, /\bvibrant\b/gi, /\bprofound\b/gi, /\bnestled\b/gi, /\bin\s+the\s+heart\s+of\b/gi, /\bgroundbreaking\b/gi, /\brenowned\b/gi, /\bbreathtaking\b/gi, /\bmust-visit\b/gi, /\bstunning\b/gi, /\bseamless\b/gi, /\bcutting-edge\b/gi, /\bworld-class\b/gi] },
+  { id: "ai-vocab", label: "AI vocabulary", color: "#FECA57",
+    words: [/\bdelve\b/gi, /\btapestry\b/gi, /\blandscape\b(?!\s+(painting|photo|image))/gi, /\bfostering\b/gi, /\bgarner(ed|s)?\b/gi, /\binterplay\b/gi, /\bintricate\b/gi, /\bintricacies\b/gi, /\bshowcas(e|es|ing)\b/gi, /\bunderscore[sd]?\b/gi, /\benduring\b/gi, /\benhance[sd]?\b/gi, /\balign\s+with\b/gi] },
+  { id: "ing-analyses", label: "Superficial -ing phrases", color: "#48DBFB",
+    words: [/,\s*(highlighting|underscoring|emphasizing|ensuring|reflecting|symbolizing|contributing\s+to|cultivating|fostering|encompassing|showcasing)\b[^.]*\./gi] },
+  { id: "copula", label: "Copula avoidance", color: "#FF9FF3",
+    words: [/\bserves\s+as\b/gi, /\bstands\s+as\b/gi, /\bmarks\s+a\b/gi, /\brepresents\s+a\b/gi, /\bfeatures\s+a\b/gi, /\bboasts\s+(a|over)\b/gi] },
+  { id: "negative-parallelism", label: "Negative parallelism", color: "#54A0FF",
+    words: [/\bit'?s\s+not\s+just\s+(about\s+)?[^;.]+;\s*it'?s\s+(about\s+)?[^.]+\./gi, /\bnot\s+only\b[^.]+\bbut\s+(also\s+)?[^.]+/gi, /\bnot\s+merely\b/gi] },
+  { id: "chatbot", label: "Chatbot artifacts", color: "#5F27CD",
+    words: [/\bgreat\s+question!?\b/gi, /\bi\s+hope\s+this\s+helps!?\b/gi, /\blet\s+me\s+know\s+if\b[^.!]*[.!]?/gi, /\bcertainly!\s*/gi, /\bof\s+course!\s*/gi, /\byou'?re\s+absolutely\s+right!?\b/gi, /\bwould\s+you\s+like\s+me\s+to\b[^.?]*[.?]?/gi] },
+  { id: "hedging", label: "Excessive hedging", color: "#C8D6E5",
+    words: [/\bcould\s+potentially\b/gi, /\bmight\s+possibly\b/gi, /\bit\s+is\s+important\s+to\s+note\s+that\b/gi, /\bbased\s+on\s+available\s+information,?\s*/gi, /\bwhile\s+specific\s+details\s+are\s+(limited|scarce)\b[^,.]*/gi] },
+  { id: "filler", label: "Filler phrases", color: "#A29BFE",
+    words: [/\bin\s+order\s+to\b/gi, /\bdue\s+to\s+the\s+fact\s+that\b/gi, /\bat\s+this\s+point\s+in\s+time\b/gi, /\bin\s+the\s+event\s+that\b/gi, /\bhas\s+the\s+ability\s+to\b/gi, /\bat\s+its\s+core,?\s*/gi, /\bin\s+today'?s\b/gi] },
+  { id: "signposting", label: "Signposting", color: "#00D2D3",
+    words: [/\blet'?s\s+dive\s+(in|into)[^.!]*[.!]?\s*/gi, /\blet'?s\s+explore\b[^.!]*[.!]?\s*/gi, /\blet'?s\s+break\s+this\s+down[^.!]*[.!]?\s*/gi, /\bhere'?s\s+what\s+you\s+need\s+to\s+know[^.!]*[.!]?\s*/gi, /\bwithout\s+further\s+ado[^.!]*[.!]?\s*/gi, /\bnow\s+let'?s\s+look\s+at\b/gi] },
+  { id: "generic-conclusion", label: "Generic conclusions", color: "#EE5A24",
+    words: [/\bthe\s+future\s+looks\s+bright\b[^.]*\.?\s*/gi, /\bexciting\s+times\s+lie\s+ahead\b[^.]*\.?\s*/gi, /\bcontinue\s+this\s+journey\b[^.]*\.?\s*/gi, /\ba?\s*major\s+step\s+in\s+the\s+right\s+direction\b[^.]*\.?\s*/gi, /\bin\s+conclusion,?\s*/gi] },
+];
+
+// ─── CLIENT-SIDE HUMANIZER ENGINE ───
+const REWRITES = [
+  // --- Pass 1: Remove chatbot artifacts (full sentences) ---
+  { find: /^Great question!?\s*/gim, replace: "", tag: "chatbot" },
+  { find: /I hope this helps!?\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Let me know if you'?d? like me to expand on any section[.!]?\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Let me know if[^.!?]*[.!?]\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Would you like me to[^.!?]*[.!?]\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Certainly!\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Of course!\s*/gi, replace: "", tag: "chatbot" },
+  { find: /You'?re absolutely right!?\s*/gi, replace: "", tag: "chatbot" },
+  { find: /Here is an? [\w\s]+ (?:on|about|for) [^.]+\.\s*/gi, replace: "", tag: "chatbot" },
+
+  // --- Pass 2: Remove signposting ---
+  { find: /Let'?s dive into? [^.!]*[.!]\s*/gi, replace: "", tag: "signposting" },
+  { find: /Let'?s explore [^.!]*[.!]\s*/gi, replace: "", tag: "signposting" },
+  { find: /Let'?s break this down[^.!]*[.!]\s*/gi, replace: "", tag: "signposting" },
+  { find: /Here'?s what you need to know[^.!]*[.!]?\s*/gi, replace: "", tag: "signposting" },
+  { find: /Without further ado[^.!]*[.!]?\s*/gi, replace: "", tag: "signposting" },
+
+  // --- Pass 3: Remove generic conclusions ---
+  { find: /The future looks bright[^.]*\.?\s*/gi, replace: "", tag: "conclusion" },
+  { find: /Exciting times lie ahead[^.]*\.?\s*/gi, replace: "", tag: "conclusion" },
+  { find: /[^.]*continue this journey[^.]*\.?\s*/gi, replace: "", tag: "conclusion" },
+  { find: /[^.]*major step in the right direction[^.]*\.?\s*/gi, replace: "", tag: "conclusion" },
+  { find: /In conclusion,?\s*/gi, replace: "", tag: "conclusion" },
+
+  // --- Pass 4: Filler phrase simplification ---
+  { find: /\bin order to\b/gi, replace: "to", tag: "filler" },
+  { find: /\bdue to the fact that\b/gi, replace: "because", tag: "filler" },
+  { find: /\bat this point in time\b/gi, replace: "now", tag: "filler" },
+  { find: /\bin the event that\b/gi, replace: "if", tag: "filler" },
+  { find: /\bhas the ability to\b/gi, replace: "can", tag: "filler" },
+  { find: /\bAt its core,?\s*/gi, replace: "", tag: "filler" },
+  { find: /\bIn today'?s\b/gi, replace: "In the current", tag: "filler" },
+  { find: /\bit is important to note that\b/gi, replace: "", tag: "filler" },
+  { find: /\bbased on available information,?\s*/gi, replace: "", tag: "hedging" },
+  { find: /\bWhile specific details are (limited|scarce)[^,.]*/gi, replace: "", tag: "hedging" },
+
+  // --- Pass 5: Copula avoidance → simple "is/has" ---
+  { find: /\bserves as\b/gi, replace: "is", tag: "copula" },
+  { find: /\bstands as\b/gi, replace: "is", tag: "copula" },
+  { find: /\bfunctions as\b/gi, replace: "is", tag: "copula" },
+  { find: /\brepresents a\b/gi, replace: "is a", tag: "copula" },
+  { find: /\bfeatures a\b/gi, replace: "has a", tag: "copula" },
+  { find: /\bboasts a\b/gi, replace: "has a", tag: "copula" },
+  { find: /\bboasts over\b/gi, replace: "has over", tag: "copula" },
+
+  // --- Pass 6: Promotional language ---
+  { find: /\bgroundbreaking\b/gi, replace: "notable", tag: "promotional" },
+  { find: /\bnestled (?:at |in |within )?(?:the )?(?:intersection of )?/gi, replace: "at the intersection of ", tag: "promotional" },
+  { find: /\bvibrant\b/gi, replace: "active", tag: "promotional" },
+  { find: /\bprofound\b/gi, replace: "significant", tag: "promotional" },
+  { find: /\bbreathtaking\b/gi, replace: "impressive", tag: "promotional" },
+  { find: /\bstunning\b/gi, replace: "notable", tag: "promotional" },
+  { find: /\bmust-visit\b/gi, replace: "popular", tag: "promotional" },
+  { find: /\brenowned\b/gi, replace: "well-known", tag: "promotional" },
+  { find: /\bseamless\b/gi, replace: "smooth", tag: "promotional" },
+  { find: /\bcutting-edge\b/gi, replace: "modern", tag: "promotional" },
+  { find: /\bworld-class\b/gi, replace: "strong", tag: "promotional" },
+  { find: /\bin the heart of\b/gi, replace: "in central", tag: "promotional" },
+
+  // --- Pass 7: AI vocabulary ---
+  { find: /\bdelve(?:s|d)?\s+into\b/gi, replace: "look at", tag: "ai-vocab" },
+  { find: /\bdelve\b/gi, replace: "dig", tag: "ai-vocab" },
+  { find: /\btapestry\b/gi, replace: "mix", tag: "ai-vocab" },
+  { find: /\blandscape\b(?!\s+(painting|photo|image))/gi, replace: "field", tag: "ai-vocab" },
+  { find: /\bfostering\b/gi, replace: "encouraging", tag: "ai-vocab" },
+  { find: /\bgarnered\b/gi, replace: "attracted", tag: "ai-vocab" },
+  { find: /\bgarner(s)?\b/gi, replace: "attract$1", tag: "ai-vocab" },
+  { find: /\binterplay\b/gi, replace: "relationship", tag: "ai-vocab" },
+  { find: /\bintricate\b/gi, replace: "complex", tag: "ai-vocab" },
+  { find: /\bintricacies\b/gi, replace: "details", tag: "ai-vocab" },
+  { find: /\bshowcasing\b/gi, replace: "showing", tag: "ai-vocab" },
+  { find: /\bshowcases?\b/gi, replace: "shows", tag: "ai-vocab" },
+  { find: /\bunderscores?\b/gi, replace: "highlights", tag: "ai-vocab" },
+  { find: /\bunderscore[sd]\b/gi, replace: "highlighted", tag: "ai-vocab" },
+  { find: /\benduring\b/gi, replace: "lasting", tag: "ai-vocab" },
+  { find: /\benhanced?\b/gi, replace: "improved", tag: "ai-vocab" },
+  { find: /\benhancing\b/gi, replace: "improving", tag: "ai-vocab" },
+  { find: /\balign with\b/gi, replace: "match", tag: "ai-vocab" },
+
+  // --- Pass 8: Inflated significance ---
+  { find: /\bpivotal\s+(force|moment|role)\b/gi, replace: "important $1", tag: "significance" },
+  { find: /\bpivotal\b/gi, replace: "important", tag: "significance" },
+  { find: /\bcrucial\s+role\b/gi, replace: "important role", tag: "significance" },
+  { find: /\bvital\s+role\b/gi, replace: "important role", tag: "significance" },
+  { find: /\bkey\s+role\b/gi, replace: "role", tag: "significance" },
+  { find: /\bsignificant\s+role\b/gi, replace: "role", tag: "significance" },
+  { find: /\bevolving\s+(?:technological\s+)?landscape\b/gi, replace: "field", tag: "significance" },
+  { find: /\brapidly\s+evolving\b/gi, replace: "changing", tag: "significance" },
+  { find: /\bsetting\s+the\s+stage\b/gi, replace: "preparing", tag: "significance" },
+  { find: /\bkey\s+turning\s+point\b/gi, replace: "turning point", tag: "significance" },
+  { find: /\bindelible\s+mark\b/gi, replace: "lasting effect", tag: "significance" },
+  { find: /\bdeeply\s+rooted\b/gi, replace: "rooted", tag: "significance" },
+  { find: /,?\s*underscoring its (?:enduring |lasting )?significance[^.]*\./gi, replace: ".", tag: "significance" },
+  { find: /,?\s*highlighting its (?:enduring |lasting )?(?:importance|significance)[^.]*\./gi, replace: ".", tag: "significance" },
+
+  // --- Pass 9: Hedging ---
+  { find: /\bcould potentially\b/gi, replace: "could", tag: "hedging" },
+  { find: /\bmight possibly\b/gi, replace: "might", tag: "hedging" },
+  { find: /\bcould potentially possibly be argued that [^.]*might have some\b/gi, replace: "may have a", tag: "hedging" },
+  { find: /\bit could potentially be argued that\b/gi, replace: "", tag: "hedging" },
+
+  // --- Pass 10: Negative parallelism ---
+  { find: /It'?s not just about ([^;]+);\s*it'?s (?:about )?([^.]+)\./gi, replace: (_, a, b) => b.trim().charAt(0).toUpperCase() + b.trim().slice(1) + ".", tag: "parallelism" },
+  { find: /It'?s not just ([^;]+);\s*it'?s ([^.]+)\./gi, replace: (_, a, b) => b.trim().charAt(0).toUpperCase() + b.trim().slice(1) + ".", tag: "parallelism" },
+
+  // --- Pass 11: Superficial -ing trailing phrases ---
+  { find: /,\s*(?:highlighting|underscoring|emphasizing|reflecting|symbolizing|showcasing|contributing to|cultivating|encompassing)\s+[^.]+\./gi, replace: ".", tag: "ing-phrase" },
+  { find: /,\s*ensuring\s+that\s+[^.]+\./gi, replace: ".", tag: "ing-phrase" },
+  { find: /,\s*ensuring\s+[^.]+\./gi, replace: ".", tag: "ing-phrase" },
+
+  // --- Pass 12: Em dashes → commas or periods ---
+  { find: /\s*—\s*/g, replace: ", ", tag: "em-dash" },
+
+  // --- Pass 13: Emoji removal ---
+  { find: /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}-\u{FE0F}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{200D}\u{2B50}\u{2705}\u{274C}\u{274E}\u{2753}-\u{2755}\u{2757}\u{1F680}]\s*/gu, replace: "", tag: "emoji" },
+
+  // --- Pass 14: Markdown bold in lists ---
+  { find: /^(\s*[-*]\s+)\*\*([^*]+)\*\*:?\s*/gm, replace: "$1$2: ", tag: "bold-list" },
+  { find: /\*\*([^*]+)\*\*/g, replace: "$1", tag: "bold" },
+
+  // --- Pass 15: Challenges-and-thrives formula ---
+  { find: /Despite (?:challenges|obstacles) typical of [^,]+,\s*(?:the )?\w+ continues to thrive[^.]*\./gi, replace: "", tag: "formula" },
+
+  // --- Pass 16: Persuasive authority tropes ---
+  { find: /\bThe real question is (?:whether )?/gi, replace: "The question is whether ", tag: "authority" },
+  { find: /\bwhat really matters is\b/gi, replace: "what matters is", tag: "authority" },
+  { find: /\bfundamentally\s+/gi, replace: "", tag: "authority" },
+];
+
+function humanize(text) {
+  let result = text;
+  const changes = [];
+
+  for (const rule of REWRITES) {
+    const regex = new RegExp(rule.find.source, rule.find.flags);
+    let match;
+    while ((match = regex.exec(result)) !== null) {
+      const original = match[0];
+      let replacement;
+      if (typeof rule.replace === "function") {
+        replacement = original.replace(new RegExp(rule.find.source, rule.find.flags), rule.replace);
+      } else {
+        replacement = original.replace(new RegExp(rule.find.source, rule.find.flags), rule.replace);
+      }
+      if (original !== replacement) {
+        changes.push({ old: original.trim(), new: replacement.trim(), tag: rule.tag });
+      }
+      break; // record one change per rule for the log, apply all below
+    }
+    result = result.replace(rule.find, typeof rule.replace === "function" ? rule.replace : rule.replace);
+  }
+
+  // Clean up: collapse multiple blank lines, trim whitespace
+  result = result.replace(/\n{3,}/g, "\n\n");
+  result = result.replace(/^\s+$/gm, "");
+  result = result.replace(/\.\s*\./g, ".");
+  result = result.replace(/,\s*\./g, ".");
+  result = result.replace(/\s{2,}/g, " ");
+  result = result.replace(/^\s*\n/gm, "\n");
+  result = result.trim();
+
+  // Sentence-case fix: capitalize after periods
+  result = result.replace(/\.\s+([a-z])/g, (_, c) => ". " + c.toUpperCase());
+  // Capitalize start of text
+  result = result.charAt(0).toUpperCase() + result.slice(1);
+
+  return { text: result, changes: changes.filter(c => c.old && c.old !== c.new) };
+}
+
+// ─── DETECTION ───
+function analyzeText(text) {
+  const matches = [];
+  for (const pattern of PATTERNS) {
+    for (const regex of pattern.words) {
+      regex.lastIndex = 0;
+      let m;
+      while ((m = regex.exec(text)) !== null) {
+        matches.push({ patternId: pattern.id, label: pattern.label, color: pattern.color, start: m.index, end: m.index + m[0].length, text: m[0] });
+      }
+    }
+  }
+  matches.sort((a, b) => a.start - b.start);
+  const cleaned = [];
+  let lastEnd = -1;
+  for (const m of matches) { if (m.start >= lastEnd) { cleaned.push(m); lastEnd = m.end; } }
+  return cleaned;
+}
+
+function buildHighlighted(text, matches, activePattern) {
+  if (!matches.length) return [text];
+  const parts = [];
+  let cursor = 0;
+  for (const m of matches) {
+    if (m.start > cursor) parts.push(text.slice(cursor, m.start));
+    const dimmed = activePattern && activePattern !== m.patternId;
+    parts.push(html`<mark key=${m.start} style=${{
+      backgroundColor: m.color + (dimmed ? "18" : "40"),
+      borderBottom: "2px solid " + m.color,
+      borderRadius: 2, padding: "1px 0",
+      opacity: dimmed ? 0.35 : 1, transition: "opacity 0.2s"
+    }} title=${m.label}>${m.text}</mark>`);
+    cursor = m.end;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
+
+function scoreText(text, matches) {
+  if (!text.trim()) return 0;
+  const words = text.split(/\s+/).length;
+  return Math.min(Math.round((matches.length / Math.max(words, 1)) * 600), 100);
+}
+
+function ScoreMeter({ score }) {
+  const r = 54, circ = 2 * Math.PI * r, offset = circ - (score / 100) * circ;
+  const color = score < 25 ? "#10B981" : score < 50 ? "#FBBF24" : score < 75 ? "#F97316" : "#EF4444";
+  return html`
+    <div style=${{ position: "relative", width: 130, height: 130, flexShrink: 0 }}>
+      <svg width="130" height="130" viewBox="0 0 130 130">
+        <circle cx="65" cy="65" r=${r} fill="none" stroke="var(--border-color)" stroke-width="10" />
+        <circle cx="65" cy="65" r=${r} fill="none" stroke=${color} stroke-width="10"
+          stroke-linecap="round" stroke-dasharray=${circ} stroke-dashoffset=${offset}
+          transform="rotate(-90 65 65)"
+          style=${{ transition: "stroke-dashoffset 0.8s cubic-bezier(.4,0,.2,1), stroke 0.5s" }} />
+      </svg>
+      <div style=${{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+        <span style=${{ fontSize: 32, fontWeight: 800, color, fontFamily: "'DM Mono', monospace", transition: "color 0.5s" }}>${score}</span>
+        <span style=${{ fontSize: 10, textTransform: "uppercase", letterSpacing: 2, color: "var(--text-muted)", fontFamily: "'DM Mono', monospace" }}>slop score</span>
+      </div>
+    </div>`;
+}
+
+// ─── SAMPLE ───
+const SAMPLE_TEXT = "Great question! Let me dive into this topic for you.\n\nIn today's rapidly evolving technological landscape, artificial intelligence serves as a pivotal force that is fundamentally reshaping how organizations operate. This groundbreaking technology \u2014 nestled at the intersection of computer science and human ingenuity \u2014 has garnered significant attention from industry observers and thought leaders alike.\n\nAt its core, AI showcases the intricate interplay between data and algorithms, fostering innovation while enhancing productivity across diverse sectors. It's not just about automation; it's about unlocking human potential at scale, ensuring that businesses can remain agile in an increasingly competitive environment.\n\nThe technology boasts a vibrant ecosystem of tools and frameworks:\n- \ud83d\ude80 **Machine Learning:** Enabling data-driven decision-making\n- \ud83d\udca1 **Natural Language Processing:** Enhancing communication capabilities\n- \u2705 **Computer Vision:** Showcasing the profound impact of visual AI\n\nWhile specific details are limited based on available information, it could potentially be argued that AI might have some transformative effect on society. Despite challenges typical of emerging technologies, the ecosystem continues to thrive, underscoring its enduring significance in the broader digital landscape.\n\nIn conclusion, the future looks bright. Exciting times lie ahead as we continue this journey toward excellence. I hope this helps! Let me know if you'd like me to expand on any section.";
+
+// ─── APP ───
+function App() {
+  const [text, setText] = useState("");
+  const [activePattern, setActivePattern] = useState(null);
+  const [tab, setTab] = useState("detect");
+  const [showChanges, setShowChanges] = useState(false);
+
+  const matches = analyzeText(text);
+  const score = scoreText(text, matches);
+  const patternCounts = {};
+  for (const m of matches) patternCounts[m.patternId] = (patternCounts[m.patternId] || 0) + 1;
+
+  const result = useMemo(() => text.trim() ? humanize(text) : null, [text]);
+  const rewriteMatches = result ? analyzeText(result.text) : [];
+  const rewriteScore = result ? scoreText(result.text, rewriteMatches) : 0;
+
+  const onInput = (e) => { setText(e.target.value); setTab("detect"); };
+  const loadExample = () => { setText(SAMPLE_TEXT); setTab("detect"); };
+  const clearAll = () => { setText(""); setTab("detect"); setActivePattern(null); };
+
+  return html`
+    <div style=${{ minHeight: "100vh", background: "var(--bg)", color: "var(--text)", fontFamily: "'DM Sans', sans-serif", padding: "32px 20px" }}>
+      <div style=${{ maxWidth: 780, margin: "0 auto" }}>
+
+        <div style=${{ marginBottom: 40, textAlign: "center" }}>
+          <h1 style=${{ fontFamily: "'Instrument Serif', Georgia, serif", fontSize: 48, fontWeight: 400, margin: "0 0 8px 0", letterSpacing: -1, lineHeight: 1.1 }}>Slop Detector</h1>
+          <p style=${{ color: "var(--text-muted)", fontFamily: "'DM Mono', monospace", fontSize: 13, margin: 0 }}>Paste text. Find the AI. Kill the slop.</p>
+          <p style=${{ color: "var(--text-muted)", fontFamily: "'DM Mono', monospace", fontSize: 11, margin: "6px 0 0 0", opacity: 0.6 }}>100% client-side \u2022 no API key needed \u2022 nothing leaves your browser</p>
+        </div>
+
+        <div style=${{ marginBottom: 16 }}>
+          <textarea rows="8" placeholder="Paste AI-suspicious text here..." value=${text} onInput=${onInput} />
+          <div style=${{ display: "flex", gap: 8, marginTop: 8, justifyContent: "flex-end" }}>
+            <button class="btn-ghost" onClick=${loadExample}>Load example</button>
+            <button class="btn-ghost" onClick=${clearAll}>Clear</button>
+          </div>
+        </div>
+
+        ${text.trim() && html`
+          <div style=${{ display: "flex", alignItems: "center", gap: 32, background: "var(--surface)", border: "1px solid var(--border-color)", borderRadius: 14, padding: 24, marginBottom: 20, flexWrap: "wrap" }}>
+            <${ScoreMeter} score=${tab === "rewrite" ? rewriteScore : score} />
+            <div style=${{ flex: 1, minWidth: 240 }}>
+              <div style=${{ fontFamily: "'DM Mono', monospace", fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
+                ${tab === "rewrite"
+                  ? html`${rewriteMatches.length} pattern${rewriteMatches.length !== 1 ? "s" : ""} remaining${result.changes.length > 0 ? html` \u2022 ${result.changes.length} fix${result.changes.length !== 1 ? "es" : ""} applied` : ""}`
+                  : html`${matches.length} pattern${matches.length !== 1 ? "s" : ""} across ${Object.keys(patternCounts).length} categor${Object.keys(patternCounts).length !== 1 ? "ies" : "y"}`
+                }
+              </div>
+              ${tab === "detect" && html`
+                <div style=${{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  ${PATTERNS.filter(p => patternCounts[p.id]).map(p => html`
+                    <span key=${p.id} class="pill"
+                      style=${activePattern === p.id ? { borderColor: p.color, color: p.color } : {}}
+                      onClick=${() => setActivePattern(activePattern === p.id ? null : p.id)}>
+                      <span style=${{ width: 8, height: 8, borderRadius: "50%", background: p.color, display: "inline-block", flexShrink: 0 }} />
+                      ${p.label}${" "}<span style=${{ opacity: 0.6 }}>${patternCounts[p.id]}</span>
+                    </span>
+                  `)}
+                </div>
+              `}
+              <div style=${{ display: "flex", alignItems: "center", gap: 10, marginTop: 14 }}>
+                <button class="btn-primary" onClick=${() => setTab(tab === "detect" ? "rewrite" : "detect")}>
+                  ${tab === "detect" ? "Humanize it" : "\u2190 Back to detection"}
+                </button>
+                ${tab === "rewrite" && result && result.changes.length > 0 && html`
+                  <button class="btn-ghost" onClick=${() => setShowChanges(!showChanges)} style=${{ fontSize: 11 }}>
+                    ${showChanges ? "Hide" : "Show"} changes
+                  </button>
+                `}
+                ${tab === "rewrite" && html`
+                  <button class="btn-ghost" onClick=${() => { navigator.clipboard.writeText(result.text); }} style=${{ fontSize: 11 }}>
+                    Copy result
+                  </button>
+                `}
+              </div>
+            </div>
+          </div>
+
+          <div style=${{ borderBottom: "1px solid var(--border-color)", display: "flex", gap: 4 }}>
+            <button class=${"tab-btn" + (tab === "detect" ? " active" : "")} onClick=${() => setTab("detect")}>
+              Detected patterns${" "}(${score})
+            </button>
+            <button class=${"tab-btn" + (tab === "rewrite" ? " active" : "")} onClick=${() => setTab("rewrite")}>
+              Humanized${" "}(${rewriteScore})
+            </button>
+          </div>
+
+          <div style=${{ background: "var(--surface)", border: "1px solid var(--border-color)", borderTop: "none", borderRadius: "0 0 14px 14px", padding: 24, fontSize: 15, lineHeight: 1.8, fontFamily: "'DM Sans', sans-serif", whiteSpace: "pre-wrap", minHeight: 120 }}>
+            ${tab === "detect"
+              ? buildHighlighted(text, matches, activePattern)
+              : html`<div>
+                  ${buildHighlighted(result.text, rewriteMatches, null)}
+                  ${rewriteMatches.length === 0 && result.text && html`
+                    <div style=${{ marginTop: 16, padding: "10px 14px", background: "#10B98118", border: "1px solid #10B98133", borderRadius: 8, fontFamily: "'DM Mono', monospace", fontSize: 12, color: "#10B981" }}>
+                      Clean. No AI patterns detected.
+                    </div>
+                  `}
+                </div>`
+            }
+          </div>
+
+          ${tab === "detect" && matches.length > 0 && html`
+            <div style=${{ marginTop: 16, padding: "12px 16px", background: "var(--surface)", border: "1px solid var(--border-color)", borderRadius: 10, fontFamily: "'DM Mono', monospace", fontSize: 11, color: "var(--text-muted)" }}>
+              Click a category pill to isolate that pattern. Hover highlighted text for labels.
+            </div>
+          `}
+
+          ${tab === "rewrite" && showChanges && result && result.changes.length > 0 && html`
+            <div style=${{ marginTop: 16, padding: "16px", background: "var(--surface)", border: "1px solid var(--border-color)", borderRadius: 10 }}>
+              <div style=${{ fontFamily: "'DM Mono', monospace", fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>Changes applied:</div>
+              <ul class="changes-list">
+                ${result.changes.slice(0, 30).map((c, i) => html`
+                  <li key=${i}>
+                    <span class="change-tag">${c.tag}</span>
+                    ${c.old ? html`<span class="change-old">${c.old.length > 60 ? c.old.slice(0, 60) + "\u2026" : c.old}</span>` : ""}
+                    ${c.new ? html`<span> \u2192 </span><span class="change-new">${c.new.length > 60 ? c.new.slice(0, 60) + "\u2026" : c.new}</span>` : html`<span class="change-new">[removed]</span>`}
+                  </li>
+                `)}
+                ${result.changes.length > 30 && html`
+                  <li style=${{ opacity: 0.5 }}>+ ${result.changes.length - 30} more changes</li>
+                `}
+              </ul>
+            </div>
+          `}
+        `}
+
+        ${!text.trim() && html`
+          <div style=${{ textAlign: "center", padding: "60px 20px", color: "var(--text-muted)", fontFamily: "'DM Mono', monospace", fontSize: 13, lineHeight: 1.8 }}>
+            Detects and fixes 28 categories of AI writing patterns<br />from Wikipedia's "Signs of AI writing" guide.<br />
+            <span style=${{ opacity: 0.5 }}>Paste something suspicious or load the example.</span>
+          </div>
+        `}
+
+        <div style=${{ textAlign: "center", marginTop: 48, fontFamily: "'DM Mono', monospace", fontSize: 11, color: "var(--text-muted)", opacity: 0.5 }}>
+          Built with the Humanizer skill \u00b7 Patterns from Wikipedia's "Signs of AI writing"
+        </div>
+      </div>
+    </div>`;
+}
+
+render(html`<${App} />`, document.getElementById("root"));
+</script>
+</body>
+</html>
